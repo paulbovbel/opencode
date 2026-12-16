@@ -41,7 +41,17 @@ function fail(message: string) {
  * always resolve the same registration path.
  */
 export function fallback() {
-  return join(process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"), "opencode", "service.json")
+  const profile = process.env["OPENCODE_PROFILE"]
+  if (profile !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(profile))
+    throw new Error(
+      "OPENCODE_PROFILE must start with a letter or digit and contain only letters, digits, dots, underscores, or hyphens",
+    )
+  return join(
+    process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"),
+    "opencode",
+    ...(profile === undefined ? [] : ["profiles", profile]),
+    "service.json",
+  )
 }
 
 /** Whether two registrations describe the same service instance. */
