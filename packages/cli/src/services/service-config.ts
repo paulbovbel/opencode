@@ -48,9 +48,17 @@ const decodeLegacy = Schema.decodeUnknownOption(
 )
 const decodeRegistration = Schema.decodeUnknownEffect(Schema.fromJsonString(Service.Info))
 
-export function filename(channel = OPENCODE_CHANNEL) {
-  if (channel === "latest" || channel === "dev" || channel === "beta" || channel === "next") return "service.json"
-  return `service-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.json`
+export function filename(channel = OPENCODE_CHANNEL, profile = process.env.OPENCODE_PROFILE) {
+  const name =
+    channel === "latest" || channel === "dev" || channel === "beta" || channel === "next"
+      ? "service.json"
+      : `service-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.json`
+  if (profile === undefined) return name
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(profile))
+    throw new Error(
+      "OPENCODE_PROFILE must start with a letter or digit and contain only letters, digits, dots, underscores, or hyphens",
+    )
+  return path.join("profiles", profile, name)
 }
 
 // Explicit connections to the registered service (including dev:live) share the managed TUI's existing layout.
@@ -66,8 +74,13 @@ export const storageKey = Effect.fn("ServiceConfig.storageKey")(function* (serve
   return Hash.sha256(address)
 })
 
-export function defaultPort(channel = OPENCODE_CHANNEL, platform = process.platform) {
-  const port = channelPort(channel)
+export function defaultPort(
+  channel = OPENCODE_CHANNEL,
+  platform = process.platform,
+  profile = process.env.OPENCODE_PROFILE,
+) {
+  const selected = ["latest", "dev", "beta", "next"].includes(channel) ? "latest" : channel
+  const port = channelPort(profile === undefined ? channel : `${selected}:profile:${profile}`)
   // Windows hands out 0xC000-0xFFFF for outgoing connections, Hyper-V and WinNAT reserve blocks of that range at boot,
   // and WSL mirrored networking reserves a 4096-port block that usually covers 44620-48715. A reserved port fails as in
   // use while nothing listens on it. Moving into the 0x7000 block, below 32768, avoids all of them and keeps the low
@@ -131,8 +144,9 @@ function configKey(key: string): Key {
 const paths = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const global = yield* Global.Service
-  const name = filename()
-  const legacy = legacyFilename()
+  const profile = process.env.OPENCODE_PROFILE
+  const name = filename(OPENCODE_CHANNEL, profile)
+  const legacy = profile === undefined ? legacyFilename() : undefined
   const file = path.join(global.state, name)
   return {
     fs,
@@ -140,7 +154,9 @@ const paths = Effect.gen(function* () {
     legacyConfigFile: legacy ? path.join(global.config, legacy) : undefined,
     legacyRegistrationFiles: [
       ...(legacy ? [path.join(global.state, legacy)] : []),
-      ...(name !== "service.json" && OPENCODE_CHANNEL !== "local" ? [path.join(global.state, "service.json")] : []),
+      ...(profile === undefined && name !== "service.json" && OPENCODE_CHANNEL !== "local"
+        ? [path.join(global.state, "service.json")]
+        : []),
     ],
     configFile: path.join(global.config, name),
   }
@@ -148,10 +164,10 @@ const paths = Effect.gen(function* () {
 
 // Clients find the service at its registration under XDG_STATE_HOME. A saved value would move the
 // registration away from them, and children of the service (tool shells, a relaunched Desktop) would
-// look for it in the wrong place, so the service keeps the state directory it was launched with.
+// look for it in the wrong place, so the service keeps its launch-time state directory and profile.
 export function processEnv(env: Info["env"]) {
   if (env === undefined) return undefined
-  const { XDG_STATE_HOME: _state, ...rest } = env
+  const { XDG_STATE_HOME: _state, OPENCODE_PROFILE: _profile, ...rest } = env
   return rest
 }
 
