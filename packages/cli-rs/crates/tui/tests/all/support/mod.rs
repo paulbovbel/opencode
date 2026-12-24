@@ -305,6 +305,7 @@ pub fn session_route(id: &str) -> Route {
 /// Every root directly under `home`: `home/state`, `home/config`, and so on.
 pub fn paths(home: &Path) -> Paths {
     Paths {
+        profile: None,
         home: home.to_owned(),
         data: home.join("data"),
         cache: home.join("cache"),

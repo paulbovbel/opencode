@@ -56,10 +56,8 @@ pub(super) fn probe_native(
         managed_sidecar_candidate(sidecar_gen, unversioned_idle)
             .map_or_else(|| (server, false), |c| (c, true))
     } else if discover_sidecar {
-        (
-            opencode_kit::local_service::discover_local_server(&server),
-            true,
-        )
+        let (candidate, up) = opencode_kit::local_service::discover_local_reach(&server, None);
+        (candidate, up != Some(false))
     } else {
         (server, true)
     };

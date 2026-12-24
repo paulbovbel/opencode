@@ -686,10 +686,12 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
         if let Some(custom) = var("OPENCODE_DESKTOP_REUSE_SERVICE_FILE").filter(|v| !v.is_empty()) {
             return Some(PathBuf::from(custom));
         }
-        return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
+        let name = opencode_kit::local_service::service_relative_path("service.json", var).ok()?;
+        return service::state_dir_with(var).map(|d| d.join("opencode").join(name));
     }
     let state = if isolated { host::data_dir()? } else { service::state_dir_with(var)? };
     let name = opencode_kit::local_service::registration_filename(var);
+    let name = opencode_kit::local_service::service_relative_path(name, var).ok()?;
     Some(state.join("opencode").join(name))
 }
 
@@ -697,6 +699,7 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
 fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBool) -> Result<ConnectedService, String> {
     let (reuse, isolated) = server_flags();
     let mut env = shell_env::service_env(isolated);
+    opencode_kit::local_service::service_relative_path("service.json", |key| shell_env::lookup_env(Some(&env), key))?;
     let resolved = cli::resolve(&env, isolated)?;
     let file =
         registration_file(reuse, isolated, Some(&env)).ok_or_else(|| "Could not resolve service registration path".to_owned())?;

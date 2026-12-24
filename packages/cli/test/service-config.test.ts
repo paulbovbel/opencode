@@ -5,10 +5,61 @@ import { Effect, FileSystem } from "effect"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { ServiceConfig } from "../src/services/service-config"
-import { OPENCODE_VERSION } from "../src/version"
+import { OPENCODE_CHANNEL, OPENCODE_VERSION } from "../src/version"
 import { it } from "../../core/test/lib/effect"
+import { withEnv } from "../../core/test/fixture/env"
 import { isolatedEnv } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
+
+test("profile ports preserve shared release channels and Windows port handling", () => {
+  const port = ServiceConfig.defaultPort("latest", "linux", "work")
+  for (const channel of ["dev", "beta", "next"]) {
+    expect(ServiceConfig.defaultPort(channel, "linux", "work")).toBe(port)
+  }
+  expect(ServiceConfig.defaultPort("latest", "linux", "personal")).not.toBe(port)
+  expect(ServiceConfig.defaultPort("local", "linux", "work")).not.toBe(port)
+  expect(ServiceConfig.defaultPort("latest", "win32", "work")).toBe(port >= 0x8000 ? 0x7000 | (port & 0xfff) : port)
+  expect(ServiceConfig.filename("dev", "work")).toBe(path.join("profiles", "work", "service.json"))
+  expect(ServiceConfig.filename("local", "work")).toBe(path.join("profiles", "work", "service-local.json"))
+  expect(ServiceConfig.processEnv({ XDG_STATE_HOME: "/other", OPENCODE_PROFILE: "personal", KEEP: "yes" })).toEqual({
+    KEEP: "yes",
+  })
+})
+
+it.live("profile settings, credentials and tab layouts never migrate from the shared service", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-service-profiles-" })
+    const config = path.join(root, "config")
+    const state = path.join(root, "state")
+    const local = "http://127.0.0.1:49374"
+    yield* fs.makeDirectory(config)
+    yield* fs.makeDirectory(state)
+    yield* fs.writeFileString(path.join(config, "service.json"), JSON.stringify({ password: "shared" }))
+    yield* fs.writeFileString(path.join(state, "service.json"), JSON.stringify({ url: local, pid: 1 }))
+    yield* Effect.gen(function* () {
+      for (const profile of ["work", "personal"]) {
+        yield* withEnv({ OPENCODE_PROFILE: profile }, () =>
+          Effect.gen(function* () {
+            expect(yield* ServiceConfig.read()).toEqual({})
+            const file = yield* ServiceConfig.registrationFile()
+            expect(file).toBe(path.join(state, ServiceConfig.filename()))
+            expect(yield* fs.exists(file)).toBe(false)
+            yield* ServiceConfig.password(profile)
+            expect(yield* ServiceConfig.read()).toEqual({ password: profile })
+            yield* fs.makeDirectory(path.dirname(file), { recursive: true })
+            yield* fs.writeFileString(file, JSON.stringify({ url: local, pid: 1 }))
+            expect(yield* ServiceConfig.storageKey(local, OPENCODE_CHANNEL)).toBe(`profile-${profile}`)
+            expect(yield* ServiceConfig.storageKey("http://remote:5000", OPENCODE_CHANNEL)).not.toBe(
+              `profile-${profile}`,
+            )
+          }),
+        )
+      }
+      expect(JSON.parse(yield* fs.readFileString(path.join(config, "service.json")))).toEqual({ password: "shared" })
+    }).pipe(Effect.provideService(Global.Service, Global.make({ config, state })))
+  }).pipe(Effect.provide(NodeServices.layer)),
+)
 
 it.live("keeps the managed service's tab layout and separates remote base paths", () =>
   Effect.gen(function* () {

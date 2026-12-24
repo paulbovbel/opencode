@@ -57,7 +57,7 @@ pub async fn discover_with(
             Err(unusable) => missing.add(file, unusable),
         }
     }
-    let scanned = scan(&paths.state, &preferred);
+    let scanned = scan(&paths.service_state(), &preferred);
     // Probes run together so that unresponsive registrations cost one timeout, not one each.
     let results = join_all(scanned.iter().map(|file| usable(transport, file))).await;
     let mut ready = Vec::new();
@@ -475,6 +475,34 @@ mod tests {
         // The scan probes the dead and newer registration too, but takes the newest that answered.
         let probed: Vec<String> = live.requests().into_iter().map(|(url, _)| url).collect();
         assert!(probed.contains(&"http://127.0.0.1:1003/api/info".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn profile_discovery_never_adopts_another_profiles_service() {
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let default = paths(dir.path());
+        let profiled = |profile: &str| {
+            Paths::from_vars(|name| match name {
+                "HOME" => Some(dir.path().into()),
+                "XDG_STATE_HOME" => Some(dir.path().join("state").into()),
+                "OPENCODE_PROFILE" => Some(profile.into()),
+                _ => None,
+            })
+            .unwrap()
+        };
+        let work = profiled("work");
+        let personal = profiled("personal");
+        std::fs::create_dir_all(default.state.join("profiles/work")).unwrap();
+        std::fs::create_dir_all(default.state.join("profiles/personal")).unwrap();
+        register(&default, "service.json", 1001, 0);
+        register(&default, "profiles/personal/service.json", 1002, 0);
+        let live = server([ready(1001), ready(1002), ready(1003)]);
+        assert!(found(&live, &work, Some("dev")).await.is_err());
+        assert!(live.requests().is_empty());
+        register(&default, "profiles/work/service-oc-x.json", 1003, 0);
+        assert_eq!(found(&live, &work, Some("dev")).await.unwrap(), "oc-x");
+        assert_eq!(found(&live, &personal, Some("dev")).await.unwrap(), "latest");
+        assert_eq!(found(&live, &default, Some("dev")).await.unwrap(), "latest");
     }
 
     #[tokio::test]

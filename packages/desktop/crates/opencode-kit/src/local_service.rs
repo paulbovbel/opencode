@@ -79,16 +79,31 @@ pub fn registration_filename(var: impl Fn(&str) -> Option<OsString>) -> &'static
     SERVICE_FILE
 }
 
+/// A filename inside the launch-time service namespace. A bad profile must never select the shared service.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn service_relative_path(filename: &str, var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
+    let Some(profile) = var("OPENCODE_PROFILE") else { return Ok(PathBuf::from(filename)) };
+    let profile = profile.to_str().filter(|value| {
+        value.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && value.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+    }).ok_or_else(|| "OPENCODE_PROFILE must start with a letter or digit and contain only letters, digits, dots, underscores, or hyphens".to_owned())?;
+    Ok(PathBuf::from("profiles").join(profile).join(filename))
+}
+
 /// The files to try, in order, from an environment lookup (see the module docs).
 #[cfg(not(target_arch = "wasm32"))]
 fn candidate_paths(var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let Ok(registration) = service_relative_path(registration_filename(&var), &var) else { return vec![] };
+    let Ok(config) = service_relative_path(SERVICE_FILE, &var) else { return vec![] };
     let set = |k: &str| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = rune_core::dirs::home_from(&var);
     let xdg = |k: &str, fallback: &[&str]| set(k).or_else(|| Some(fallback.iter().fold(home.clone()?, |p, part| p.join(part))));
     [
-        xdg("XDG_STATE_HOME", &[".local", "state"]).map(|d| d.join("opencode").join(registration_filename(&var))),
-        set("OPENCODE_CONFIG_DIR").map(|d| d.join(SERVICE_FILE)),
-        xdg("XDG_CONFIG_HOME", &[".config"]).map(|d| d.join("opencode").join(SERVICE_FILE)),
+        xdg("XDG_STATE_HOME", &[".local", "state"]).map(|d| d.join("opencode").join(registration)),
+        set("OPENCODE_CONFIG_DIR").map(|d| d.join(&config)),
+        xdg("XDG_CONFIG_HOME", &[".config"])
+            .filter(|_| var("OPENCODE_PROFILE").is_none() || set("OPENCODE_CONFIG_DIR").is_none())
+            .map(|d| d.join("opencode").join(config)),
     ]
     .into_iter()
     .flatten()
@@ -208,6 +223,10 @@ fn discover_with_service(default: &Server, explicit_env_url: bool, svc: Option<L
         && answers(candidate)
     {
         return (candidate.clone(), Some(true));
+    }
+    // A named profile cannot adopt a standalone/default service just because its own is missing or down.
+    if std::env::var_os("OPENCODE_PROFILE").is_some() {
+        return (reg.unwrap_or_else(|| default.clone()), Some(false));
     }
     let mut fallback = Server::new(DEFAULT_SERVER);
     if default.media_refs {

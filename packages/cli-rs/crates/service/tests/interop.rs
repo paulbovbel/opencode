@@ -37,22 +37,23 @@ impl Isolation {
     }
 
     // The TypeScript CLI from source, with only the isolated environment.
-    fn wrapper(&self, ts_root: &Path) -> PathBuf {
+    fn wrapper(&self, ts_root: &Path, profile: Option<&str>) -> PathBuf {
         let vars = [
             ("HOME", self.path("home")),
             ("XDG_STATE_HOME", self.path("state")),
             ("XDG_CONFIG_HOME", self.path("config")),
-            ("XDG_DATA_HOME", self.path("data")),
+            ("XDG_DATA_HOME", self.path(&format!("data/{}", profile.unwrap_or("default")))),
             ("XDG_CACHE_HOME", self.path("cache")),
             ("OPENCODE_CONFIG_DIR", self.path("config/opencode")),
         ]
         .map(|(name, value)| format!("{name}='{}'", value.display()))
         .join(" ");
+        let selected = profile.map(|profile| format!("OPENCODE_PROFILE='{profile}'")).unwrap_or_default();
         let script = format!(
-            "#!/bin/sh\ncd '{}/packages/cli' || exit 1\nexec env -i PATH=\"$PATH\" {vars} OPENCODE_DISABLE_MODELS_FETCH=1 bun run src/index.ts \"$@\"\n",
+            "#!/bin/sh\ncd '{}/packages/cli' || exit 1\nexec env -i PATH=\"$PATH\" {vars} {selected} OPENCODE_DISABLE_MODELS_FETCH=1 bun run --silent src/index.ts \"$@\"\n",
             ts_root.display()
         );
-        let wrapper = self.path("opencode-ts");
+        let wrapper = self.path(&format!("opencode-ts-{}", profile.unwrap_or("default")));
         opencode_service::ts_command::write_script(&wrapper, &script);
         wrapper
     }
@@ -101,7 +102,7 @@ async fn typescript_service_status_sees_a_service_rust_started() {
     let port = free_port();
     // A source build is channel `local`: its service config is `service-local.json`.
     std::fs::write(isolation.path("config/opencode/service-local.json"), format!("{{\"port\":{port}}}\n")).unwrap();
-    let wrapper = isolation.wrapper(&ts_root);
+    let wrapper = isolation.wrapper(&ts_root, None);
     let state = isolation.path("state/opencode");
     let mut options = Options::new(state.join("service.json"), state.clone(), &TsCommand::new(&wrapper));
     options.timing = Timing { deadline: Duration::from_secs(60), ..Timing::default() };
@@ -122,6 +123,41 @@ async fn typescript_service_status_sees_a_service_rust_started() {
     assert_eq!(ensured.file, state.join("service-local.json"));
     assert_eq!(ensured.service.endpoint.url, format!("http://127.0.0.1:{port}"));
     assert_eq!(printed, ensured.service.endpoint.url);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn named_profiles_interoperate_with_the_real_typescript_server() {
+    let Some(ts_root) = ts_root() else { return };
+    let isolation = Isolation { root: opencode_util::temp::tempdir().unwrap() };
+    for dir in ["home", "state/opencode", "config/opencode", "data", "cache"] {
+        std::fs::create_dir_all(isolation.path(dir)).unwrap();
+    }
+    let mut services = Vec::new();
+    for profile in ["work", "personal"] {
+        let port = free_port();
+        let config = isolation.path(&format!("config/opencode/profiles/{profile}"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("service-local.json"), format!("{{\"port\":{port}}}\n")).unwrap();
+        let wrapper = isolation.wrapper(&ts_root, Some(profile));
+        let state = isolation.path(&format!("state/opencode/profiles/{profile}"));
+        let mut options = Options::new(state.join("service.json"), state.clone(), &TsCommand::new(&wrapper));
+        options.timing = Timing { deadline: Duration::from_secs(60), ..Timing::default() };
+        let ensured = ensure::ensure(Arc::new(Reqwest::default()), &options, &mut |_| {}).await.unwrap();
+        assert_eq!(ensured.file, state.join("service-local.json"));
+        assert_eq!(ensured.service.endpoint.url, format!("http://127.0.0.1:{port}"));
+        services.push((wrapper, ensured));
+    }
+    assert_ne!(services[0].1.service.registration.pid, services[1].1.service.registration.pid);
+    for (wrapper, ensured) in &services {
+        let status = Command::new(wrapper).args(["service", "status"]).output().unwrap();
+        assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+        assert_eq!(String::from_utf8_lossy(&status.stdout).trim(), ensured.service.endpoint.url);
+    }
+    let stopped = Command::new(&services[0].0).args(["service", "stop"]).output().unwrap();
+    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
+    let status = Command::new(&services[1].0).args(["service", "status"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&status.stdout).trim(), services[1].1.service.endpoint.url);
+    stop(services[1].1.service.registration.pid);
 }
 
 /// A free port on 127.0.0.1 for a service that binds it later, below the kernel's ephemeral range: a port of that range

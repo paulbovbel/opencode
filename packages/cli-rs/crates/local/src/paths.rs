@@ -12,6 +12,8 @@ pub const APP: &str = "opencode";
 /// The global paths of the TypeScript `Global.Service`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
+    /// Opt-in managed-service namespace. Config and data roots themselves are unchanged.
+    pub profile: Option<String>,
     pub home: PathBuf,
     pub data: PathBuf,
     pub cache: PathBuf,
@@ -32,6 +34,15 @@ impl Paths {
     /// Empty XDG values are unset. `OPENCODE_CONFIG_DIR` replaces only config; locks and registration stay in state.
     /// Roots are joined and normalized as `path.join` does, because the lock of a file is keyed by its path text.
     pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> io::Result<Self> {
+        let profile = var("OPENCODE_PROFILE")
+            .map(|value| {
+                value.into_string().ok().filter(|value| {
+                    value.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                        && value.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+                }).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
+                    "OPENCODE_PROFILE must start with a letter or digit and contain only letters, digits, dots, underscores, or hyphens"))
+            })
+            .transpose()?;
         let set = |name: &str| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
         let home = home_dir(Flavor::NATIVE, &var).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "cannot find the home directory: HOME is not set")
@@ -44,6 +55,7 @@ impl Paths {
         let state = root("XDG_STATE_HOME", &[".local", "state"]);
         let config = set("OPENCODE_CONFIG_DIR").unwrap_or_else(|| root("XDG_CONFIG_HOME", &[".config"]));
         Ok(Self {
+            profile,
             // `OPENCODE_TEST_HOME` overrides only the home directory.
             home: var("OPENCODE_TEST_HOME").map(PathBuf::from).unwrap_or(home),
             bin: cache.join("bin"),
@@ -59,6 +71,26 @@ impl Paths {
 
     pub fn locks(&self) -> PathBuf {
         self.state.join("locks")
+    }
+
+    /// Only service discovery and configuration use these roots; never re-root the database or all client state.
+    pub fn service_state(&self) -> PathBuf {
+        self.service_root(&self.state)
+    }
+
+    pub fn service_config(&self) -> PathBuf {
+        self.service_root(&self.config)
+    }
+
+    pub fn profile_key(&self) -> Option<String> {
+        self.profile.as_ref().map(|profile| format!("profile-{profile}"))
+    }
+
+    fn service_root(&self, root: &Path) -> PathBuf {
+        match &self.profile {
+            Some(profile) => root.join("profiles").join(profile),
+            None => root.to_owned(),
+        }
     }
 }
 
@@ -219,6 +251,31 @@ mod tests {
     fn empty_config_dir_is_unset() {
         let p = paths(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/x"), ("OPENCODE_CONFIG_DIR", "")]);
         assert_eq!(p.config, PathBuf::from("/x/opencode"));
+    }
+
+    #[test]
+    fn service_profiles_namespace_registration_and_config_but_not_data() {
+        let p = paths(&[("HOME", "/h"), ("OPENCODE_PROFILE", "work")]);
+        let files = crate::registration::Files::new(&p, "dev");
+        assert_eq!(files.file, p.state.join("profiles/work/service.json"));
+        assert!(files.legacy.is_empty());
+        let config = crate::service_config::ServiceConfig::new(&p, "dev");
+        assert_eq!(config.file, p.config.join("profiles/work/service.json"));
+        assert!(config.legacy.is_none());
+        assert_eq!(p.data, PathBuf::from("/h/.local/share/opencode"));
+        assert_eq!(p.state, PathBuf::from("/h/.local/state/opencode"));
+    }
+
+    #[test]
+    fn invalid_service_profiles_fail_before_discovery() {
+        for profile in ["", ".", "..", "../work", "a/b", "a\\b", " work", "wörk", "-work"] {
+            let result = Paths::from_vars(|name| match name {
+                "HOME" => Some("/h".into()),
+                "OPENCODE_PROFILE" => Some(profile.into()),
+                _ => None,
+            });
+            assert!(result.is_err(), "accepted {profile:?}");
+        }
     }
 
     #[test]

@@ -78,6 +78,9 @@ if (command === "oracle") {
         port: ServiceConfig.defaultPort(channel, "linux"),
         windows: ServiceConfig.defaultPort(channel, "win32"),
       })),
+      profiles: ["work", "personal", "Work_2.0"].flatMap((profile) =>
+        channels.map((channel) => ({ profile, channel, filename: ServiceConfig.filename(channel, profile) })),
+      ),
       versions: versions.map((version) => ({
         version,
         belongs: ServiceConfig.versionBelongsToChannel(version, "oc-x", "1.2.3"),

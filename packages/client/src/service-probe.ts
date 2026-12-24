@@ -1,6 +1,7 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { DiscoverOptions, Endpoint, Info } from "./service.js"
+import { profileName } from "./service.js"
 import { defaultEnsureTiming } from "./service-timing.js"
 import { matchesVersion } from "./service-version.js"
 
@@ -41,11 +42,7 @@ function fail(message: string) {
  * always resolve the same registration path.
  */
 export function fallback() {
-  const profile = process.env["OPENCODE_PROFILE"]
-  if (profile !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(profile))
-    throw new Error(
-      "OPENCODE_PROFILE must start with a letter or digit and contain only letters, digits, dots, underscores, or hyphens",
-    )
+  const profile = profileName()
   return join(
     process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"),
     "opencode",

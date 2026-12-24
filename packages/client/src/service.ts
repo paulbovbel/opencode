@@ -13,6 +13,15 @@ export type Endpoint = {
   }
 }
 
+/** The opt-in managed-service namespace. An unset profile preserves the shared service. */
+export function profileName(value = process.env["OPENCODE_PROFILE"]) {
+  if (value !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value))
+    throw new Error(
+      "OPENCODE_PROFILE must start with a letter or digit and contain only letters, digits, dots, underscores, or hyphens",
+    )
+  return value
+}
+
 /** Options used to discover the local OpenCode service. */
 export type DiscoverOptions = {
   /** Absolute registration file path. Defaults to the XDG state directory. */

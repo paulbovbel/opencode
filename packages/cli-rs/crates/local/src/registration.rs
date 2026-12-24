@@ -81,6 +81,9 @@ pub struct Files {
 impl Files {
     pub fn new(paths: &Paths, channel: &str) -> Self {
         let name = channel::filename(channel);
+        if paths.profile.is_some() {
+            return Self { file: paths.service_state().join(name), legacy: vec![] };
+        }
         let mut legacy: Vec<PathBuf> =
             channel::legacy_filename(channel).map(|legacy| paths.state.join(legacy)).into_iter().collect();
         // A preview channel once shared `service.json`.

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use opencode_api::client::Client;
 use opencode_api::generated::{FileListInput, LocationGetInput, LocationQueryInput, SessionID};
 use opencode_api::transport::Reqwest;
-use opencode_local::channel::{self, Channels};
+use opencode_local::channel::Channels;
 use opencode_local::cli_config::{CliConfig, Resolved};
 use opencode_local::paths::{self, Paths};
 use opencode_local::registration;
@@ -110,11 +110,10 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         no_plugins: args.no_plugins,
         flags: std::env::var("OPENCODE_FLAGS").ok(),
         skip_initial_loading: std::env::var_os("OPENCODE_FAST_BOOT").is_some_and(|value| !value.is_empty()),
-        storage_key: context
-            .server
-            .server
-            .as_deref()
-            .and_then(|server| storage_key(&paths.state, &channels.storage, server)),
+        storage_key: match context.server.server.as_deref() {
+            Some(server) => storage_key(&paths, &channels.storage, server),
+            None => paths.profile_key(),
+        },
         ..Args::default()
     };
     let plugins = External { config_dir: paths.config.clone(), cwd: directory.clone() };
@@ -151,13 +150,13 @@ fn not_a_directory(directory: &str) -> error::Result<()> {
 }
 
 /// `ServiceConfig.storageKey`: the key that stores an explicit server's tabs apart, by its origin and base path. The
-/// registered service (`dev:live` too) has none, so it shares the managed TUI's layout.
-fn storage_key(state: &std::path::Path, channel: &str, server: &str) -> Option<String> {
+/// registered service (`dev:live` too) uses its profile key, or none for the shared service's layout.
+fn storage_key(paths: &Paths, channel: &str, server: &str) -> Option<String> {
     let url = opencode_api::js::parse_url(server).ok()?;
     let address = url.origin().ascii_serialization() + url.path().trim_end_matches('/');
-    let registered = registration::read(&state.join(channel::filename(channel)));
+    let registered = registration::Files::new(paths, channel).read();
     if registered.is_some_and(|registered| registered.url.trim_end_matches('/') == address) {
-        return None;
+        return paths.profile_key();
     }
     Some(opencode_util::hash::sha256_hex(address.as_bytes()))
 }
@@ -191,9 +190,12 @@ mod tests {
     #[test]
     fn storage_key_separates_explicit_servers_but_not_the_service() {
         let state = opencode_util::temp::tempdir().unwrap();
+        let paths =
+            opencode_local::paths::Paths::from_vars(|name| (name == "HOME").then(|| state.path().into())).unwrap();
+        let paths = opencode_local::paths::Paths { state: state.path().to_owned(), ..paths };
         let local = "http://127.0.0.1:49374";
         std::fs::write(state.path().join("service.json"), json!({ "url": local, "pid": 1 }).to_string()).unwrap();
-        let key = |server: &str| super::storage_key(state.path(), "dev", server);
+        let key = |server: &str| super::storage_key(&paths, "dev", server);
         assert_eq!(key(&format!("{local}/")), None);
         let first = key("https://EXAMPLE.com:443/first/");
         // `Hash.sha256(url.origin + pathname)` as TypeScript names the file.
@@ -201,6 +203,12 @@ mod tests {
         assert_eq!(key("https://example.com/first"), first);
         assert_ne!(key("https://example.com/second"), first);
         assert!(key("http://127.0.0.1:5000").is_some());
+        let paths = opencode_local::paths::Paths { profile: Some("work".into()), ..paths };
+        std::fs::create_dir_all(paths.service_state()).unwrap();
+        std::fs::write(paths.service_state().join("service.json"), json!({ "url": local, "pid": 1 }).to_string())
+            .unwrap();
+        assert_eq!(super::storage_key(&paths, "dev", local).as_deref(), Some("profile-work"));
+        assert_ne!(super::storage_key(&paths, "dev", "http://remote:5000"), paths.profile_key());
     }
 
     #[test]

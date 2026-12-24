@@ -7,8 +7,12 @@ use std::process::{Command, Output};
 use opencode_service::ts_command::write_script;
 
 const SERVICE: &str = r#"
-import { appendFile, rename, writeFile } from "node:fs/promises"
-const [registration, log] = process.argv.slice(2)
+import { appendFile, mkdir, rename, writeFile } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
+const [file, log] = process.argv.slice(2)
+const profile = process.env.OPENCODE_PROFILE
+const registration = profile === undefined ? file : join(dirname(file), "profiles", profile, basename(file))
+await mkdir(dirname(registration), { recursive: true })
 const urls = (process.env.FAKE_URLS ?? "").split(",").filter(Boolean)
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -221,6 +225,39 @@ fn start_status_stop_and_restart() {
     assert!(sandbox.registration().is_none());
     assert_eq!(sandbox.requests(pid(&second)), ["SIGTERM"]);
     assert_eq!(text(&sandbox.run(&["service", "status"], &[]).stdout), "stopped\n");
+}
+
+#[test]
+fn service_commands_keep_profiles_separate() {
+    let Some(sandbox) = Sandbox::new() else { return };
+    let work = [("OPENCODE_PROFILE", "work")];
+    let personal = [("OPENCODE_PROFILE", "personal")];
+    let run = |args: &[&str], env: &[(&str, &str)]| {
+        let output = sandbox.run(args, env);
+        assert!(output.status.success(), "{args:?}: {}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    let default = run(&["service", "start"], &[]);
+    assert_eq!(run(&["service", "status"], &work), "stopped\n");
+    let work_url = run(&["service", "start"], &work);
+    let personal_url = run(&["service", "start"], &personal);
+    assert_ne!(work_url, default);
+    assert_ne!(personal_url, work_url);
+    assert_eq!(run(&["service", "start"], &work), work_url);
+    run(&["service", "set", "env", "PROFILE_MARKER", "work"], &work);
+    assert_eq!(run(&["service", "get", "env", "PROFILE_MARKER"], &work), "work\n");
+    assert_eq!(run(&["service", "get", "env", "PROFILE_MARKER"], &personal), "\n");
+    assert_eq!(run(&["service", "status"], &work), "stopped\n");
+    assert_eq!(run(&["service", "status"], &personal), personal_url);
+    run(&["service", "start"], &work);
+    run(&["service", "restart"], &work);
+    assert_eq!(run(&["service", "status"], &personal), personal_url);
+    run(&["service", "stop"], &work);
+    assert_eq!(run(&["service", "status"], &work), "stopped\n");
+    assert_eq!(run(&["service", "status"], &personal), personal_url);
+    assert_eq!(run(&["service", "status"], &[]), default);
+    run(&["service", "stop"], &personal);
+    run(&["service", "stop"], &[]);
 }
 
 #[test]

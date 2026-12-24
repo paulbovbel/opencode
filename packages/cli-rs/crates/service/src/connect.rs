@@ -326,8 +326,11 @@ async fn run_ensure(
     on_start: Option<fn(&ensure::Reason)>,
 ) -> Result<discover::Found, Error> {
     let ts = env.ts().map_err(|error| Error::new(error.to_string()))?;
-    let mut ensure_options = ensure::Options::new(file, paths.state.clone(), &ts);
+    let mut ensure_options = ensure::Options::new(file, paths.service_state(), &ts);
     ensure_options.env = service_config::process_env(config.env.as_ref()).unwrap_or_default().into_iter().collect();
+    if let Some(profile) = &paths.profile {
+        ensure_options.env.push(("OPENCODE_PROFILE".into(), profile.clone()));
+    }
     ensure_options.version = version;
     let ensured = ensure::ensure(transport, &ensure_options, &mut |reason| {
         if let Some(on_start) = on_start {

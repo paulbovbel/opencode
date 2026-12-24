@@ -348,10 +348,18 @@ fn is_origin(origin: &str) -> bool {
         .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == origin)
 }
 
-/// Drops `XDG_STATE_HOME` from the configured service environment: the service keeps the state
-/// directory it was started with, where clients find its registration.
+/// Keep the launch-time registration root and profile, where clients find the service.
 pub fn process_env(env: Option<&IndexMap<String, String>>) -> Option<IndexMap<String, String>> {
-    env.map(|env| env.iter().filter(|(key, _)| *key != "XDG_STATE_HOME").map(|(k, v)| (k.clone(), v.clone())).collect())
+    env.map(|env| {
+        env.iter()
+            .filter(|(key, _)| {
+                !["XDG_STATE_HOME", "OPENCODE_PROFILE"]
+                    .iter()
+                    .any(|name| if cfg!(windows) { key.eq_ignore_ascii_case(name) } else { key.as_str() == *name })
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    })
 }
 
 /// The service config file of a channel.
@@ -365,8 +373,10 @@ pub struct ServiceConfig {
 impl ServiceConfig {
     pub fn new(paths: &Paths, channel: &str) -> Self {
         Self {
-            file: paths.config.join(channel::filename(channel)),
-            legacy: channel::legacy_filename(channel).map(|legacy| paths.config.join(legacy)),
+            file: paths.service_config().join(channel::filename(channel)),
+            legacy: channel::legacy_filename(channel)
+                .filter(|_| paths.profile.is_none())
+                .map(|legacy| paths.config.join(legacy)),
         }
     }
 
@@ -661,9 +671,11 @@ mod tests {
     }
 
     #[test]
-    fn process_env_keeps_the_state_directory() {
-        let env: IndexMap<String, String> =
-            [("XDG_STATE_HOME", "/x"), ("A", "b")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    fn process_env_keeps_the_state_directory_and_profile() {
+        let env: IndexMap<String, String> = [("XDG_STATE_HOME", "/x"), ("OPENCODE_PROFILE", "other"), ("A", "b")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         assert_eq!(
             process_env(Some(&env)).unwrap().into_iter().collect::<Vec<_>>(),
             vec![("A".to_string(), "b".to_string())]

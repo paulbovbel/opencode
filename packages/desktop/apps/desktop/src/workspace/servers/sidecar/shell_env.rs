@@ -87,6 +87,8 @@ fn apply_unix_shell_env(env: &mut BTreeMap<String, String>, shell_env: &BTreeMap
         env.remove("XDG_STATE_HOME");
     }
     for (k, v) in shell_env {
+        // Service identity comes from the app's launch environment, not a later login-shell probe.
+        if k == "OPENCODE_PROFILE" { continue; }
         env.insert(k.clone(), v.clone());
     }
 }
@@ -106,7 +108,7 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
 /// Full user environment merged with the cached Unix login-shell environment, for plugin child
 /// processes that need the user's shell `PATH` on GUI-launched macOS/Linux apps without sidecar-
 /// specific overrides. Returns `None` on Windows or when the login shell probe is unavailable.
-pub(super) fn login_env() -> Option<BTreeMap<String, String>> {
+    pub(super) fn login_env() -> Option<BTreeMap<String, String>> {
     #[cfg(unix)]
     {
         let shell_env = SHELL_ENV.get_or_init(load_unix_shell_env).as_ref()?;
@@ -168,13 +170,14 @@ struct SavedServiceConfig {
 
 /// Reads the environment saved with `opencode service set env` from the CLI's config directory
 /// beside `registration`'s filename (`service.json` or `service-local.json`), dropping
-/// `XDG_STATE_HOME` so a saved state directory cannot move the registration away from Desktop
+/// `XDG_STATE_HOME` and `OPENCODE_PROFILE` so saved settings cannot move the registration away from Desktop
 /// (`packages/desktop/src/main/service/service-options.ts:36-48`, `opencode#70010`).
 pub(super) fn saved_service_env(
     registration: &Path,
     base_env: &BTreeMap<String, String>,
 ) -> Option<BTreeMap<String, String>> {
-    let name = registration.file_name()?;
+    let name = registration.file_name()?.to_str()?;
+    let name = opencode_kit::local_service::service_relative_path(name, |key| lookup_env(Some(base_env), key)).ok()?;
     let config_dir = config_dir_with(|key| lookup_env(Some(base_env), key))?;
     let text = std::fs::read_to_string(config_dir.join(name)).ok()?;
     let mut saved = serde_json::from_str::<SavedServiceConfig>(&text).ok()?.env?;
@@ -183,9 +186,9 @@ pub(super) fn saved_service_env(
     saved.retain(|k, _| {
         !k.is_empty()
             && if cfg!(windows) {
-                !k.eq_ignore_ascii_case("XDG_STATE_HOME")
+                !k.eq_ignore_ascii_case("XDG_STATE_HOME") && !k.eq_ignore_ascii_case("OPENCODE_PROFILE")
             } else {
-                k != "XDG_STATE_HOME"
+                k != "XDG_STATE_HOME" && k != "OPENCODE_PROFILE"
             }
     });
     Some(saved)

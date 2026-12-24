@@ -1,7 +1,7 @@
 import { Global } from "@opencode/util/global"
 import { OPENCODE_CHANNEL, OPENCODE_VERSION } from "../version"
 import { Hash } from "@opencode/util/hash"
-import { Service } from "@opencode/client/effect/service"
+import { Service, profileName } from "@opencode/client/effect/service"
 import { OpenCode } from "@opencode/client/promise"
 import { Effect, FileSystem, Option, Result, Schedule, Schema } from "effect"
 import { randomBytes } from "crypto"
@@ -49,19 +49,20 @@ const decodeLegacy = Schema.decodeUnknownOption(
 const decodeRegistration = Schema.decodeUnknownEffect(Schema.fromJsonString(Service.Info))
 
 export function filename(channel = OPENCODE_CHANNEL, profile = process.env.OPENCODE_PROFILE) {
+  const selected = profileName(profile)
   const name =
     channel === "latest" || channel === "dev" || channel === "beta" || channel === "next"
       ? "service.json"
       : `service-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.json`
-  if (profile === undefined) return name
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(profile))
-    throw new Error(
-      "OPENCODE_PROFILE must start with a letter or digit and contain only letters, digits, dots, underscores, or hyphens",
-    )
-  return path.join("profiles", profile, name)
+  return selected === undefined ? name : path.join("profiles", selected, name)
 }
 
-// Explicit connections to the registered service (including dev:live) share the managed TUI's existing layout.
+export function profileKey() {
+  const profile = profileName()
+  return profile === undefined ? undefined : `profile-${profile}`
+}
+
+// Explicit connections to the registered service (including dev:live) share its profile's managed TUI layout.
 export const storageKey = Effect.fn("ServiceConfig.storageKey")(function* (server: string, channel: string) {
   const global = yield* Global.Service
   const fs = yield* FileSystem.FileSystem
@@ -70,7 +71,7 @@ export const storageKey = Effect.fn("ServiceConfig.storageKey")(function* (serve
     .pipe(Effect.flatMap(decodeRegistration), Effect.option)
   const url = new URL(server)
   const address = url.origin + url.pathname.replace(/\/+$/, "")
-  if (Option.isSome(registration) && registration.value.url.replace(/\/+$/, "") === address) return undefined
+  if (Option.isSome(registration) && registration.value.url.replace(/\/+$/, "") === address) return profileKey()
   return Hash.sha256(address)
 })
 
@@ -79,6 +80,7 @@ export function defaultPort(
   platform = process.platform,
   profile = process.env.OPENCODE_PROFILE,
 ) {
+  profileName(profile)
   const selected = ["latest", "dev", "beta", "next"].includes(channel) ? "latest" : channel
   const port = channelPort(profile === undefined ? channel : `${selected}:profile:${profile}`)
   // Windows hands out 0xC000-0xFFFF for outgoing connections, Hyper-V and WinNAT reserve blocks of that range at boot,
@@ -167,8 +169,12 @@ const paths = Effect.gen(function* () {
 // look for it in the wrong place, so the service keeps its launch-time state directory and profile.
 export function processEnv(env: Info["env"]) {
   if (env === undefined) return undefined
-  const { XDG_STATE_HOME: _state, OPENCODE_PROFILE: _profile, ...rest } = env
-  return rest
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => {
+      const name = process.platform === "win32" ? key.toUpperCase() : key
+      return name !== "XDG_STATE_HOME" && name !== "OPENCODE_PROFILE"
+    }),
+  )
 }
 
 export const registrationFile = Effect.fnUntraced(function* () {

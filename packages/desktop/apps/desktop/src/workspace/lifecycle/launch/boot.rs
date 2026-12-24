@@ -299,6 +299,14 @@ impl First {
     pub async fn fetch(server: &Server) -> Result<First, String> { Self::fetch_with_tier1(server, !deferred()).await }
 
     async fn fetch_with_tier1(server: &Server, include_tier1: bool) -> Result<First, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::env::var_os("OPENCODE_PROFILE").is_some()
+            && !crate::servers::has_explicit_server()
+            && server.base == opencode_kit::client::DEFAULT_SERVER
+            && opencode_kit::local_service::read_local_service().is_none()
+        {
+            return Err("The selected profile has no registered background service. Start it with OPENCODE_PROFILE set, or pass --server.".into());
+        }
         let get_projects = |path: &'static str| async move {
             let start = Instant::now();
             let r = server.get_json_with(path, parse_projects_wire_bytes).await;

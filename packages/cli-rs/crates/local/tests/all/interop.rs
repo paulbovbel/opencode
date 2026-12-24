@@ -30,7 +30,7 @@ fn bun(args: &[&str]) -> Option<Command> {
         return None;
     }
     let mut command = Command::new("bun");
-    command.arg(script()).arg(ts_root()).args(args);
+    command.arg(script()).arg(ts_root()).args(args).env_remove("OPENCODE_PROFILE");
     Some(command)
 }
 
@@ -138,6 +138,20 @@ fn channel_and_registration_match_typescript() {
     for case in oracle["versions"].as_array().unwrap() {
         let version = case["version"].as_str().unwrap();
         assert_eq!(channel::version_belongs_to_channel(Some(version), "oc-x", "1.2.3"), case["belongs"], "{version}");
+    }
+    for case in oracle["profiles"].as_array().unwrap() {
+        let paths = Paths::from_vars(|name| match name {
+            "HOME" => Some("/h".into()),
+            "OPENCODE_PROFILE" => Some(case["profile"].as_str().unwrap().into()),
+            _ => None,
+        })
+        .unwrap();
+        let files = opencode_local::registration::Files::new(&paths, case["channel"].as_str().unwrap());
+        assert_eq!(
+            files.file.strip_prefix(&paths.state).unwrap().to_str().unwrap(),
+            case["filename"].as_str().unwrap()
+        );
+        assert!(files.legacy.is_empty());
     }
     for case in oracle["registrations"].as_array().unwrap() {
         let text = case["text"].as_str().unwrap();

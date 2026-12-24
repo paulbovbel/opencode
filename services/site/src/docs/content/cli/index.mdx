@@ -69,6 +69,41 @@ Pairing requires the shared service and is unavailable while it is disabled.
 
 See [Troubleshooting](/troubleshooting) for shared service diagnostics and the [API reference](/build/api) for server endpoints.
 
+### Service profiles
+
+Set `OPENCODE_PROFILE` to run a separate background service for a named profile. Use the same value when launching the
+native CLI, the TypeScript CLI, or Desktop, and when managing that service.
+
+```bash
+OPENCODE_PROFILE=work opencode
+OPENCODE_PROFILE=work opencode service status
+OPENCODE_PROFILE=work opencode service stop
+```
+
+Each profile has its own service registration, password, saved service settings, and derived default port. Discovery and
+reconnect stay within that profile, even if another service is already running. `--server` still selects an explicit server.
+Unset `OPENCODE_PROFILE` to keep using the existing shared service.
+
+- Names must start with an ASCII letter or digit and contain only ASCII letters, digits, dots, underscores, or hyphens.
+- Registrations live under `<state>/opencode/profiles/<name>/`, where `<state>` is `XDG_STATE_HOME` or `~/.local/state`.
+- Service settings live under `<config>/profiles/<name>/`, where `<config>` is OpenCode's [config directory](/config).
+- Existing release-channel filenames are preserved within each profile. Default ports can collide, so use
+  `OPENCODE_PROFILE=work opencode service set port 43123` to choose another port if needed.
+
+The name selects a service, not a separate configuration or session database. Keep separate config and data roots in your
+profile wrappers when you need separate credentials, plugins, and sessions. For example, a work wrapper can set all three
+before starting OpenCode.
+
+```bash
+export OPENCODE_PROFILE=work
+export OPENCODE_CONFIG_DIR="$HOME/.config/opencode-work"
+export XDG_DATA_HOME="$HOME/.local/share/opencode-work"
+opencode
+```
+
+The service inherits that wrapper's environment on startup. Saved service environment settings cannot override its
+launch-time `OPENCODE_PROFILE` or `XDG_STATE_HOME`. This is not an OS sandbox or a boundary between users.
+
 ## Paths
 
 Print a specific local path for use with other tools:
